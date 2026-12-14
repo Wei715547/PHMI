@@ -1,5 +1,5 @@
 %YAML 1.1
-%TAG !u! tag:unity3d.com,2011:
+%TAG !u! tag:yousandi.cn,2023:
 --- !u!114 &-3395540911009171820
 MonoBehaviour:
   m_ObjectHideFlags: 11
@@ -127,7 +127,7 @@ Material:
     - _Metallic: 0
     - _OcclusionStrength: 1
     - _Parallax: 0.005
-    - _Progress: 0.19582765
+    - _Progress: 0.15
     - _QueueControl: 1
     - _QueueOffset: 0
     - _ReceiveShadows: 1
