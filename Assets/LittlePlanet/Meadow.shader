@@ -16,7 +16,7 @@ Shader "LittlePlanet/Meadow"
             TEXTURE2D(_Noise);
             SAMPLER(sampler_Noise);
             float4x4 _Globe;
-            float4 _Walker;
+            float4 _Walker, _TargetContact;
             float _Strength, _WindTime;
             struct Input
             {
@@ -54,7 +54,10 @@ Shader "LittlePlanet/Meadow"
                     shade = smoothstep(.21,.83,length(TransformObjectToWorldDir(float3(0,1,0),false)));
                     n = normalize(mul((float3x3)_Globe,root));
                     p = mul(_Globe,float4(p,1)).xyz;
-                    float dist = distance(mul(_Globe,float4(root,1)).xyz,_Walker.xyz);
+                    float3 worldRoot = mul(_Globe,float4(root,1)).xyz;
+                    float dist = min(distance(worldRoot,_Walker.xyz) - _Walker.w,
+                                     distance(worldRoot,_TargetContact.xyz) - _TargetContact.w);
+                    // A fallen character presses a wider patch of grass than two feet.
                     float clearance = smoothstep(.16,.44,dist);
                     p -= n*v.position.y*(1-clearance)*.92;
                     shade *= clearance;

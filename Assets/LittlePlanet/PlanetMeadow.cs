@@ -6,6 +6,7 @@ using UnityEngine.Rendering;
 public sealed class PlanetMeadow : MonoBehaviour
 {
     public Material meadow;
+    public Material scenery;
     [Range(2000, 40000)] public int tufts = 20000;
     [Range(0, 1000)] public int flowers = 260;
     [Range(0, 0.25f)] public float windStrength = .105f;
@@ -43,7 +44,35 @@ public sealed class PlanetMeadow : MonoBehaviour
     }
 
     [System.NonSerialized] public Transform walker;
+    internal Vector4? ragdollContact;
+    internal Vector4 targetContact;
+    GameObject surface;
+    int surfaceUsers;
     internal Vector3 Slide(Vector3 normal, Vector3 delta) => groves.Slide(normal,delta);
+
+    // Both cats can be in physics mode at the same time.
+    internal void AcquirePhysicsSurface()
+    {
+        if (++surfaceUsers > 1) return;
+        surface = new GameObject("Ragdoll surface") { layer = gameObject.layer };
+        surface.transform.SetParent(transform, false);
+        surface.AddComponent<SphereCollider>().radius = 3f;
+        groves.AddColliders(surface);
+    }
+
+    internal void ReleasePhysicsSurface()
+    {
+        if (--surfaceUsers > 0) return;
+        surface.SetActive(false);
+        Destroy(surface);
+        surface = null;
+    }
+
+    internal Vector3 StandDirection(Vector3 worldNormal)
+    {
+        var local = transform.InverseTransformDirection(worldNormal).normalized;
+        return transform.TransformDirection(groves.StandDirection(local));
+    }
 
     void Update()
     {
@@ -58,11 +87,15 @@ public sealed class PlanetMeadow : MonoBehaviour
         // Keep placement in local space and rotate the whole globe in the shader.
         if (blades == null || grassCount != tufts) blades = Scatter(grassCount = tufts);
         if (blooms == null || flowerCount != flowers) blooms = Scatter(flowerCount = flowers, true);
-        properties.SetVector("_Walker", walker ? new Vector4(walker.position.x, walker.position.y, walker.position.z, 1) : Vector4.zero);
+        Vector4 feet = walker ? walker.position : Vector3.zero;
+        feet.w = 0;
+        properties.SetVector("_Walker", ragdollContact ?? feet);
+        properties.SetVector("_TargetContact", targetContact);
         properties.SetMatrix("_Globe", transform.localToWorldMatrix);
         properties.SetFloat("_Strength", windStrength);
         properties.SetFloat("_WindTime", time * windSpeed);
-        Graphics.DrawMesh(landscape, transform.localToWorldMatrix, meadow, gameObject.layer,
+        // Scenery writes depth before Mallow's stripes. Grass and flowers draw after the coat.
+        Graphics.DrawMesh(landscape, transform.localToWorldMatrix, scenery ? scenery : meadow, gameObject.layer,
             null, 0, properties, ShadowCastingMode.Off, false, null, LightProbeUsage.Off);
         Submit(grass, blades);
         Submit(daisy, blooms);

@@ -1,15 +1,49 @@
 import bpy as b, os, math
 from mathutils import Euler, Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.geometry import barycentric_transform
 from math import sin, cos, pi, radians
 s=b.context.scene
 dest=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 rig=next(o for o in s.objects if o.type=='ARMATURE')
+# Sample the supplied greeting before removing physics and reducing the mesh.
+# Keep its timeline separate so FBX samples the original blinks only in Hello.
+hello_start=101
+hello_frames=[]
+eye=s.objects['Cocoa eye.L'].data.shape_keys.key_blocks['Smile blink']
+for frame in range(1,122):
+ s.frame_set(frame)
+ pose={}
+ for bone in rig.pose.bones:
+  local=bone.matrix_basis.copy()
+  if bone.constraints:
+   local=rig.convert_space(pose_bone=bone,matrix=bone.matrix,from_space='POSE',to_space='LOCAL')
+  pose[bone.name]=local
+ hello_frames.append((pose,eye.value))
+s.frame_set(1)
 rig.animation_data_clear()
 rig.name='MallowRig'
 for p in rig.pose.bones:
  for c in list(p.constraints):p.constraints.remove(c)
  p.matrix_basis.identity()
 for a in list(b.data.actions):b.data.actions.remove(a)
+
+# Transfer the original closed eyelids and both highlights to the simplified
+# face. Blender's Decimate modifier cannot run with shape keys attached.
+def capture_blink(mesh):
+ key=mesh.shape_keys.key_blocks.get('Smile blink') if mesh.shape_keys else None
+ if key is None:return None
+ mesh.calc_loop_triangles()
+ triangles=[tuple(t.vertices) for t in mesh.loop_triangles]
+ opened=[v.co.copy() for v in mesh.vertices]
+ closed=[v.co.copy() for v in key.data]
+ tree=BVHTree.FromPolygons(opened,triangles,all_triangles=True)
+ def project(position):
+  hit,_,index,_=tree.find_nearest(position)
+  a,c,d=triangles[index]
+  return barycentric_transform(hit,opened[a],opened[c],opened[d],closed[a],closed[c],closed[d])
+ return project
+
 meshes=[]
 before=0
 for o in list(s.objects):
@@ -19,6 +53,7 @@ for o in list(s.objects):
   continue
  meshes.append(o)
  before+=sum(len(f.vertices)-2 for f in o.data.polygons)
+ project=capture_blink(o.data)
  if o.data.shape_keys:o.shape_key_clear()
  b.context.view_layer.objects.active=o
  dec=o.modifiers.new('Game','DECIMATE')
@@ -26,10 +61,16 @@ for o in list(s.objects):
  dec.use_collapse_triangulate=True
  b.ops.object.modifier_move_up(modifier=dec.name)
  b.ops.object.modifier_apply(modifier=dec.name)
+ if project:
+  o.shape_key_add(name="Basis",from_mix=False)
+  blink=o.shape_key_add(name="Smile blink",from_mix=False)
+  for vertex,target in zip(o.data.vertices,blink.data):
+   target.co=project(vertex.co)
 b.ops.object.select_all(action='DESELECT')
 for o in meshes:o.select_set(True)
 cat=max(meshes,key=lambda o:len(o.data.vertices))
 b.context.view_layer.objects.active=cat
+cat.shape_key_add(name="Basis",from_mix=False)
 b.ops.object.join()
 cat.name='Mallow'
 print('TRIANGLES',before,sum(len(f.vertices)-2 for f in cat.data.polygons))
@@ -49,6 +90,15 @@ for f in cat.data.polygons:
   uv.data[j].uv=((idx+.5)/5,v)
 rig.animation_data_create()
 s.render.fps=24
+hello=b.data.actions.new("Hello")
+hello.use_fake_user=True
+rig.animation_data.action=hello
+for i,(pose,_) in enumerate(hello_frames):
+ for p in rig.pose.bones:
+  p.matrix_basis=pose[p.name]
+  for prop in ('location','rotation_quaternion','scale'):
+   p.keyframe_insert(data_path=prop,frame=hello_start+i,group=p.name)
+for p in rig.pose.bones:p.matrix_basis.identity()
 for name,frames in [('Walk',16),('Idle',64)]:
  a=b.data.actions.new(name)
  a.use_fake_user=True
@@ -86,6 +136,15 @@ for name,frames in [('Walk',16),('Idle',64)]:
    p.rotation_quaternion=(B.inverted()@Euler(tuple(map(radians,(rx,ry,rz)))).to_matrix()@B).to_quaternion()
    p.location=B.inverted()@Vector((x,y,z))
    for prop in ('location','rotation_quaternion'):p.keyframe_insert(data_path=prop,frame=i+1,group=n)
+# All FBX takes sample this timeline. Walk ends at frame 17, before
+# the 2-frame close, 1-frame hold and 3-frame release in Idle (24 fps).
+blink=cat.data.shape_keys.key_blocks["Smile blink"]
+for frame,value in [(1,0),(30,0),(32,1),(33,1),(36,0),(65,0)]:
+ blink.value=value
+ blink.keyframe_insert(data_path="value",frame=frame)
+for i,(_,value) in enumerate(hello_frames):
+ blink.value=value
+ blink.keyframe_insert(data_path="value",frame=hello_start+i)
 s.frame_start=1;s.frame_end=65;s.frame_set(1)
 b.context.preferences.filepaths.save_version=0
 for t in list(b.data.texts):b.data.texts.remove(t)

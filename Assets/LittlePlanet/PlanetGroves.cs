@@ -8,6 +8,8 @@ internal sealed class PlanetGroves
     readonly List<Color> colors = new List<Color>();
     readonly List<Vector2> flags = new List<Vector2>();
     readonly List<Vector4> footprints = new List<Vector4>();
+    enum Kind { Pine, Maple, Rocks, Cottage }
+    readonly List<(Kind kind, Matrix4x4 pose)> obstacles = new List<(Kind, Matrix4x4)>();
     readonly System.Random random = new System.Random(472);
     Matrix4x4 frame;
     float Sample() => (float)random.NextDouble();
@@ -70,6 +72,89 @@ internal sealed class PlanetGroves
         return delta;
     }
 
+    // Store the placement matrices during mesh generation. Only instantiate the
+    // simplified shapes when physics is active, without rerunning the generator.
+    public void AddColliders(GameObject surface)
+    {
+        foreach (var (kind, pose) in obstacles)
+        {
+            var obj = new GameObject(kind.ToString()) { layer = surface.layer };
+            obj.transform.SetParent(surface.transform, false);
+            obj.transform.localPosition = pose.GetColumn(3);
+            obj.transform.localRotation = pose.rotation;
+            obj.transform.localScale = pose.lossyScale;
+            if (kind == Kind.Cottage)
+            {
+                var walls = obj.AddComponent<BoxCollider>();
+                walls.center = new Vector3(0, .32f, .02f);
+                walls.size = new Vector3(.86f, .69f, .84f);
+                var roof = new GameObject("Roof") { layer = surface.layer };
+                roof.transform.SetParent(obj.transform, false);
+                roof.transform.localPosition = Vector3.up * .57f;
+                roof.transform.localRotation = Quaternion.Euler(0, 0, 45);
+                roof.AddComponent<BoxCollider>().size = new Vector3(.77f, .77f, 1.02f);
+            }
+            else if (kind == Kind.Rocks)
+            {
+                // A rounded cluster keeps tiny limbs from catching between stones.
+                var rocks = obj.AddComponent<CapsuleCollider>();
+                rocks.direction = 0;
+                rocks.center = new Vector3(.035f, .085f, .045f);
+                rocks.radius = .24f;
+                rocks.height = .74f;
+            }
+            else
+            {
+                var trunk = obj.AddComponent<CapsuleCollider>();
+                trunk.center = Vector3.up * .39f;
+                trunk.radius = .10f;
+                trunk.height = 1f;
+                bool maple = kind == Kind.Maple;
+                var crown = obj.AddComponent<CapsuleCollider>();
+                crown.center = Vector3.up * (maple ? 1.13f : .94f);
+                crown.radius = maple ? .51f : .28f;
+                crown.height = maple ? 1.08f : .98f;
+            }
+        }
+    }
+
+    bool CanStand(Vector3 normal)
+    {
+        for (int i = 0; i < footprints.Count; ++i)
+        {
+            var (kind, pose) = obstacles[i];
+            float size = pose.lossyScale.x;
+            float clearance = kind == Kind.Cottage ? .98f :
+                kind == Kind.Rocks ? .43f * size + .19f : .38f * size + .23f;
+            if ((normal - (Vector3)footprints[i]).sqrMagnitude * 9 < clearance * clearance)
+                return false;
+        }
+        return true;
+    }
+
+    // Search outward on the sphere so a ragdoll resting against a wall or on
+    // a canopy recovers on nearby grass, even when several footprints overlap.
+    public Vector3 StandDirection(Vector3 normal)
+    {
+        if (normal == Vector3.zero) normal = Vector3.up;
+        if (CanStand(normal)) return normal;
+        var axis = Mathf.Abs(normal.y) < .9f ? Vector3.up : Vector3.right;
+        var tangent = Vector3.Cross(normal, axis).normalized;
+        var side = Vector3.Cross(normal, tangent);
+        for (float arc = .015f; arc < Mathf.PI; arc += .015f)
+        {
+            var center = normal * Mathf.Cos(arc);
+            float r = Mathf.Sin(arc);
+            for (int i = 0; i < 48; i++)
+            {
+                float a = i * Mathf.PI / 24;
+                var point = center + r * (tangent * Mathf.Cos(a) + side * Mathf.Sin(a));
+                if (CanStand(point)) return point.normalized;
+            }
+        }
+        return normal;
+    }
+
     void Place(Vector3 dir, float size, float radius)
     {
         dir.Normalize();
@@ -100,6 +185,7 @@ internal sealed class PlanetGroves
 
     void Rocks()
     {
+        obstacles.Add((Kind.Rocks, frame));
         var slate = new Color(.32f,.42f,.49f);
         Solid(new Vector3(0,.095f,0),.29f,.29f,.23f,slate,7);
         Solid(new Vector3(.25f,.06f,.13f),.18f,.18f,.17f,slate*1.4f,6);
@@ -108,6 +194,7 @@ internal sealed class PlanetGroves
 
     void Pine()
     {
+        obstacles.Add((Kind.Pine, frame));
         Solid(Vector3.up*.28f,.081f,.42f,.081f,new Color(.28f,.109f,.043f),7);
         var green = Color.Lerp(new Color(.019f,.29f,.22f),new Color(.19f,.51f,.105f),Sample());
         for (int i=0;i<3;i++)
@@ -119,6 +206,7 @@ internal sealed class PlanetGroves
 
     void Maple()
     {
+        obstacles.Add((Kind.Maple, frame));
         Solid(Vector3.up*.46f,.104f,.61f,.104f,new Color(.32f,.105f,.038f),8);
         for (int i=0;i<6;i++)
         {
@@ -135,6 +223,7 @@ internal sealed class PlanetGroves
         Place(up,1,.93f);
         var front = Vector3.ProjectOnPlane(Vector3.back,up).normalized;
         frame = Matrix4x4.TRS(up*2.96f, Quaternion.LookRotation(front,up)*Quaternion.Euler(0,28,0),Vector3.one);
+        obstacles.Add((Kind.Cottage, frame));
         var wood = new Color(.21f,.065f,.026f);
         var cream = new Color(1,.81f,.49f);
         var tile = new Color(.74f,.059f,.019f);

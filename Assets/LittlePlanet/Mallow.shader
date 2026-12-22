@@ -2,6 +2,8 @@ Shader "LittlePlanet/Mallow"
 {
     Properties
     {
+        _Accent ("Ears and tail", Color) = (.38,.608,.792,1)
+        [HideInInspector] _Impact ("Impact", Float) = 0
         _StripeLight ("Occluded highlight", Color) = (.89,.98,1,1)
         _StripeBlue ("Occluded blue", Color) = (.32,.72,.92,1)
         _StripeSize ("Stripe spacing at 1080p", Range(6,40)) = 18
@@ -21,7 +23,8 @@ Shader "LittlePlanet/Mallow"
             #pragma fragment Frag
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             CBUFFER_START(UnityPerMaterial)
-                half4 _StripeLight, _StripeBlue;
+                half4 _StripeLight, _StripeBlue, _Accent;
+                float _Impact;
                 float _StripeSize, _Occluded;
             CBUFFER_END
             struct Varyings { float4 position : SV_POSITION; half3 tint : TEXCOORD0; float2 uv : TEXCOORD1; };
@@ -56,10 +59,10 @@ Shader "LittlePlanet/Mallow"
                 if (i.uv.x < .4)
                 {
                     float aa = max(.001, fwidth(i.uv.y)*.6);
-                    i.tint *= lerp(half3(1,.957,.924),half3(.119,.334,.592),
+                    i.tint *= lerp(half3(1,.957,.924),_Accent.rgb,
                                    smoothstep(.5-aa,.5+aa,i.uv.y));
                 }
-                return half4(i.tint,1);
+                return half4(lerp(i.tint, half3(1,.86,.5), _Impact),1);
             }
             ENDHLSL
         }

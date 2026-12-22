@@ -11,8 +11,21 @@ public sealed class PlanetWalker : MonoBehaviour
     MaterialPropertyBlock skyProperties;
     public GameObject model;
     public Material coat;
-    public AnimationClip idle, walk;
+    public AnimationClip idle, walk, hello;
     [Min(.1f)] public float speed = .67f;
+    [Range(.1f, 6f)] public float mouseSensitivity = 2.2f;
+    [Range(1f, 3f)] public float cameraDistance = 1.95f;
+    [Header("Ragdoll")]
+    [Range(2f, 15f)] public float radialGravity = 6f;
+    [Range(1f, 14f)] public float rollForce = 7f;
+    [Header("Baton practice")]
+    public MallowBaton baton;
+    public Transform trainingTarget;
+    [Min(.25f)] public float knockdownTime = 1.6f;
+    BatonPractice practice;
+    PlanetRagdoll doll;
+    Vector2 rollInput;
+    Vector3 cameraFocus;
 
     const float Radius = 3f;
     PlanetMeadow planet;
@@ -21,12 +34,17 @@ public sealed class PlanetWalker : MonoBehaviour
     Material occluded;
     Material[] normalMaterials, closeMaterials;
     Quaternion frame;
+    float pitch = 30f;
+    bool mouseCaptured;
     Vector3 overviewPosition;
     Quaternion overviewRotation;
     float overviewFov, nearPlane, blend;
     bool close;
     PlayableGraph graph;
     AnimationMixerPlayable mixer;
+    AnimationClipPlayable greeting;
+    bool greetingActive;
+    Quaternion greetingFacing;
 
     void SetDaylight(bool daylight)
     {
@@ -64,21 +82,40 @@ public sealed class PlanetWalker : MonoBehaviour
         animator.applyRootMotion = false;
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
         graph = PlayableGraph.Create("Mallow locomotion");
-        mixer = AnimationMixerPlayable.Create(graph,2);
+        mixer = AnimationMixerPlayable.Create(graph,3);
         mixer.ConnectInput(0,AnimationClipPlayable.Create(graph,idle),0,1);
         mixer.ConnectInput(1,AnimationClipPlayable.Create(graph,walk),0,0);
+        if (hello)
+        {
+            greeting = AnimationClipPlayable.Create(graph, hello);
+            mixer.ConnectInput(2, greeting, 0, 0);
+        }
+        greetingActive = false;
         AnimationPlayableOutput.Create(graph,"Mallow",animator).SetSourcePlayable(mixer);
         graph.Play();
+        if (hello) greeting.Pause();
+        if (baton && trainingTarget)
+            practice = new BatonPractice(this, actor, planet);
         Step(Vector2.zero,false,0);
     }
 
     void OnDisable()
     {
+        if (mouseCaptured) CaptureMouse(false);
+        close = false;
         SetDaylight(false);
+        practice?.Dispose();
+        practice = null;
+        doll?.Dispose();
+        doll = null;
         if (graph.IsValid()) graph.Destroy();
         if (actor) Destroy(actor.gameObject);
         if (occluded) Destroy(occluded);
-        if (planet) planet.walker = null;
+        if (planet)
+        {
+            planet.walker = null;
+            planet.ragdollContact = null;
+        }
         if (view)
         {
             view.transform.SetPositionAndRotation(overviewPosition,overviewRotation);
@@ -87,11 +124,56 @@ public sealed class PlanetWalker : MonoBehaviour
         }
     }
 
+    void CaptureMouse(bool capture)
+    {
+        mouseCaptured = capture;
+        Cursor.lockState = capture ? CursorLockMode.Locked : CursorLockMode.None;
+        Cursor.visible = !capture;
+    }
+
+    void OnApplicationFocus(bool focused)
+    {
+        if (!focused && mouseCaptured) CaptureMouse(false);
+    }
+
+    void Orbit(Vector2 delta)
+    {
+        // Yaw about the local surface normal. Pitch only tilts the camera.
+        frame = (frame * Quaternion.Euler(0, delta.x * mouseSensitivity, 0)).normalized;
+        pitch = Mathf.Clamp(pitch - delta.y * mouseSensitivity, 5f, 78f);
+    }
+
     void Update()
     {
+        bool toggle = Input.GetKeyDown(KeyCode.C);
+        bool attack = close && mouseCaptured && Cursor.lockState == CursorLockMode.Locked
+                      && !toggle && Input.GetMouseButtonDown(0);
+        if (toggle) CaptureMouse(!close);
+        else if (close)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape)) CaptureMouse(false);
+            else if (Input.GetMouseButtonDown(0) && Cursor.lockState != CursorLockMode.Locked)
+                CaptureMouse(true);
+            else if (mouseCaptured && Cursor.lockState == CursorLockMode.Locked)
+                Orbit(new Vector2(Input.GetAxisRaw("Mouse X"), Input.GetAxisRaw("Mouse Y")));
+        }
+        if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
+            ToggleRagdoll();
+        if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1))
+            StartGreeting();
+        if (attack && doll == null && !greetingActive) practice?.Attack();
         var input = new Vector2((Input.GetKey(KeyCode.D)?1:0)-(Input.GetKey(KeyCode.A)?1:0),
                                 (Input.GetKey(KeyCode.W)?1:0)-(Input.GetKey(KeyCode.S)?1:0));
-        Step(Vector2.ClampMagnitude(input,1),Input.GetKeyDown(KeyCode.C),Time.deltaTime);
+        Step(Vector2.ClampMagnitude(input,1),toggle,Time.deltaTime);
+    }
+
+    void StartGreeting()
+    {
+        if (doll != null || !hello || greetingActive || practice?.Swinging == true) return;
+        greetingFacing = close ? frame * Quaternion.Euler(0, 180, 0) : actor.rotation;
+        greeting.SetTime(0);
+        greeting.Play();
+        greetingActive = true;
     }
 
     void Step(Vector2 move, bool toggle, float dt)
@@ -103,50 +185,173 @@ public sealed class PlanetWalker : MonoBehaviour
             skin.sharedMaterials = close ? closeMaterials : normalMaterials;
         }
         planet.walker = actor;
+        practice?.UpdateTarget(dt);
+        if (practice?.Swinging == true) move = Vector2.zero;
+        if (doll != null)
+        {
+            StepRagdoll(move, dt);
+            return;
+        }
         bool moving = false;
-        if (!close)
+        float greetingWeight = 0;
+        if (greetingActive)
+        {
+            float time = (float)greeting.GetTime();
+            if (time >= hello.length)
+            {
+                greeting.Pause();
+                greetingActive = false;
+            }
+            else
+            {
+                const float fade = .18f;
+                greetingWeight = Mathf.Clamp01(Mathf.Min(time, hello.length - time) / fade);
+                move = Vector2.zero;
+                actor.rotation = Quaternion.RotateTowards(actor.rotation, greetingFacing, 540f * dt);
+            }
+        }
+        if (!close && practice?.Fallen != true)
         {
             // Carry both the character and its tangent basis with the overview spin.
             var spin = Quaternion.AngleAxis(planet.spinDegrees*dt,Vector3.up);
             transform.rotation = spin*transform.rotation;
             frame = spin*frame;
             actor.rotation = spin*actor.rotation;
-            view.transform.SetPositionAndRotation(overviewPosition,overviewRotation);
-            view.fieldOfView = overviewFov;
-            view.nearClipPlane = nearPlane;
+            if (greetingActive) greetingFacing = spin*greetingFacing;
         }
         var up = frame*Vector3.up;
-        var forward = frame*Vector3.forward;
         actor.position = transform.position + up*(Radius+.014f);
+        if (close && move.sqrMagnitude > .001f)
+        {
+            // Roll the sphere by arc length. No latitude seams or pole singularities.
+            var direction = frame*new Vector3(move.x,0,move.y);
+            int steps = Mathf.Max(1,Mathf.CeilToInt(speed*dt/.04f));
+            for (int i=0;i<steps;i++)
+            {
+                var delta = direction*speed*dt/steps;
+                var local = Quaternion.Inverse(transform.rotation);
+                delta = transform.rotation*planet.Slide(local*up,local*delta);
+                if (practice != null) delta = practice.Slide(up, delta);
+                if (delta.sqrMagnitude < 1e-10f) break;
+                moving = true;
+                var roll = Quaternion.AngleAxis(delta.magnitude/Radius*Mathf.Rad2Deg,Vector3.Cross(delta,up));
+                // Keep the ground still under live rigidbodies. Walking the opposite
+                // arc gives the same relative motion between the camera and globe.
+                if (practice?.Fallen == true)
+                {
+                    var step = Quaternion.Inverse(roll);
+                    frame = step * frame;
+                    up = frame * Vector3.up;
+                    direction = step * direction;
+                    actor.rotation = step * actor.rotation;
+                    actor.position = transform.position + up*(Radius+.014f);
+                }
+                else transform.rotation = roll * transform.rotation;
+            }
+            actor.rotation = Quaternion.RotateTowards(actor.rotation,Quaternion.LookRotation(direction,up),900*dt);
+        }
+        if (close && !greetingActive) practice?.TryPickup();
+        PositionCamera(actor.position + up*.30f);
+        blend = Mathf.MoveTowards(blend,moving ? 1 : 0,dt*7);
+        mixer.SetInputWeight(0, (1 - blend) * (1 - greetingWeight));
+        mixer.SetInputWeight(1, blend * (1 - greetingWeight));
+        if (hello) mixer.SetInputWeight(2, greetingWeight);
+        mixer.GetInput(1).SetSpeed(speed/.5f);
+    }
+
+    void LateUpdate()
+    {
+        // Pose the hand and weapon after the animator has written this frame's bones.
+        practice?.PoseWeapon(Time.deltaTime, doll != null || greetingActive);
+    }
+
+    void PositionCamera(Vector3 target)
+    {
         if (close)
         {
-            if (move.sqrMagnitude > .001f)
-            {
-                // Roll the sphere by arc length. No latitude seams or pole singularities.
-                var direction = frame*new Vector3(move.x,0,move.y);
-                int steps = Mathf.Max(1,Mathf.CeilToInt(speed*dt/.04f));
-                for (int i=0;i<steps;i++)
-                {
-                    var delta = direction*speed*dt/steps;
-                    var local = Quaternion.Inverse(transform.rotation);
-                    delta = transform.rotation*planet.Slide(local*up,local*delta);
-                    if (delta.sqrMagnitude < 1e-10f) break;
-                    moving = true;
-                    var roll = Quaternion.AngleAxis(delta.magnitude/Radius*Mathf.Rad2Deg,Vector3.Cross(delta,up));
-                    transform.rotation = roll*transform.rotation;
-                }
-                actor.rotation = Quaternion.RotateTowards(actor.rotation,Quaternion.LookRotation(direction,up),900*dt);
-            }
-            var eye = actor.position + up*1.28f - forward*1.68f;
-            var target = actor.position + up*.21f + forward*.24f;
-            view.transform.SetPositionAndRotation(eye,Quaternion.LookRotation(target-eye,up));
+            var rotation = frame * Quaternion.Euler(pitch, 0, 0);
+            view.transform.SetPositionAndRotation(target - rotation * Vector3.forward * cameraDistance, rotation);
             view.fieldOfView = 52;
             view.nearClipPlane = .035f;
         }
-        blend = Mathf.MoveTowards(blend,moving ? 1 : 0,dt*7);
-        mixer.SetInputWeight(0,1-blend);
-        mixer.SetInputWeight(1,blend);
-        mixer.GetInput(1).SetSpeed(speed/.5f);
+        else
+        {
+            view.transform.SetPositionAndRotation(overviewPosition, overviewRotation);
+            view.fieldOfView = overviewFov;
+            view.nearClipPlane = nearPlane;
+        }
+    }
+
+    void ToggleRagdoll()
+    {
+        if (doll == null)
+        {
+            practice?.CancelAttack();
+            // Start from an unscaled pose, even if interrupted midway through Hello.
+            greetingActive = false;
+            if (hello) greeting.Pause();
+            blend = 0;
+            mixer.SetInputWeight(0, 1);
+            mixer.SetInputWeight(1, 0);
+            mixer.SetInputWeight(2, 0);
+            mixer.GetInput(0).SetTime(0);
+            graph.Stop();
+            graph.Evaluate(0);
+            rollInput = Vector2.zero;
+            cameraFocus = actor.position + actor.up*.30f;
+            doll = new PlanetRagdoll(actor, planet);
+        }
+        else if (!doll.Rising)
+        {
+            var normal = (doll.Center - transform.position).normalized;
+            normal = practice != null ? practice.StandingSpace(normal) : planet.StandDirection(normal);
+            frame = Quaternion.FromToRotation(frame * Vector3.up, normal) * frame;
+            var feet = transform.position + normal * (Radius + .014f);
+            doll.BeginRise(feet, frame * Quaternion.Euler(0, 180, 0));
+        }
+    }
+
+    void FixedUpdate()
+    {
+        practice?.Simulate(radialGravity);
+        if (doll == null || doll.Rising) return;
+        var push = frame * new Vector3(rollInput.x, 0, rollInput.y);
+        doll.Simulate(transform.position, push, radialGravity, rollForce);
+    }
+
+    void StepRagdoll(Vector2 move, float dt)
+    {
+        Vector3 focus;
+        if (!doll.Rising)
+        {
+            rollInput = move;
+            doll.Pose();
+            focus = doll.Center;
+            // Transport the camera basis across the sphere without copying body roll.
+            var normal = (focus - transform.position).normalized;
+            frame = Quaternion.FromToRotation(frame * Vector3.up, normal) * frame;
+        }
+        else
+        {
+            bool ready = doll.StandUp(dt);
+            focus = doll.RisingFocus;
+            if (ready)
+            {
+                doll.Dispose();
+                doll = null;
+                graph.Play();
+                if (hello) greeting.Pause();
+                graph.Evaluate(0);
+            }
+        }
+        // Follow the footprint during the roll, then ease grass back up under the feet.
+        if (doll == null) planet.ragdollContact = null;
+        else
+        {
+            Vector3 contact = transform.position + (focus - transform.position).normalized * Radius;
+            planet.ragdollContact = new Vector4(contact.x, contact.y, contact.z, .10f * doll.Flattening);
+        }
+        cameraFocus = Vector3.Lerp(cameraFocus, focus, 1 - Mathf.Exp(-15*dt));
+        PositionCamera(cameraFocus);
     }
 }
-
