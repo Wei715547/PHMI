@@ -10,6 +10,7 @@ internal sealed class PlanetGroves
     readonly List<Vector4> footprints = new List<Vector4>();
     enum Kind { Pine, Maple, Rocks, Cottage }
     readonly List<(Kind kind, Matrix4x4 pose)> obstacles = new List<(Kind, Matrix4x4)>();
+    readonly List<(Vector3 normal, float radius, float height)> stones = new List<(Vector3, float, float)>();
     readonly System.Random random = new System.Random(472);
     Matrix4x4 frame;
     float Sample() => (float)random.NextDouble();
@@ -55,19 +56,43 @@ internal sealed class PlanetGroves
         return value;
     }
 
-    // Use the same footprint centers as the procedural trees, rocks and cottage.
-    public Vector3 Slide(Vector3 normal, Vector3 delta)
+    // A rounded cap per stone keeps the feet close to the sloping sides.
+    public float RockHeight(Vector3 normal)
     {
-        foreach (var f in footprints)
+        float height = 0;
+        foreach (var stone in stones)
         {
-            var offset = (normal - (Vector3)f)*3;
+            float d2 = (normal - stone.normal).sqrMagnitude * 9;
+            if (d2 <= stone.radius * stone.radius)
+                height = Mathf.Max(height, stone.height - .44f * d2 / stone.radius);
+        }
+        return height;
+    }
+
+    public Vector3 Slide(Vector3 normal, Vector3 delta, float footHeight)
+    {
+        void Block(Vector3 center, float clearance)
+        {
+            var offset = (normal - center)*3;
             float distance = offset.magnitude;
-            float radius = 3/Mathf.Sqrt(f.w);
-            float clearance = radius > .92f ? .82f : Mathf.Min(.48f, radius*.65f+.12f);
-            if (distance > clearance + delta.magnitude) continue;
+            if (distance > clearance + delta.magnitude) return;
             var outward = Vector3.ProjectOnPlane(offset,normal).normalized;
             float inward = -Vector3.Dot(delta,outward);
             if (inward > 0) delta += outward*Mathf.Clamp(clearance+inward-distance,0,inward);
+        }
+        for (int i = 0; i < footprints.Count; ++i)
+        {
+            if (obstacles[i].kind == Kind.Rocks) continue;
+            var f = footprints[i];
+            float radius = 3/Mathf.Sqrt(f.w);
+            Block(f, radius > .92f ? .82f : Mathf.Min(.48f, radius*.65f+.12f));
+        }
+        foreach (var stone in stones)
+        {
+            float gap = stone.height - footHeight;
+            // Clear the top before entering. Once on the cap, allow walking up its slope.
+            if (gap > .001f && (normal - stone.normal).sqrMagnitude * 9 > stone.radius * stone.radius)
+                Block(stone.normal, stone.radius + Mathf.Min(.09f, gap));
         }
         return delta;
     }
@@ -186,10 +211,17 @@ internal sealed class PlanetGroves
     void Rocks()
     {
         obstacles.Add((Kind.Rocks, frame));
+        float scale = frame.lossyScale.x;
+        void Stone(Vector3 center, float rx, float ry, float rz, Color tint, int sides)
+        {
+            Solid(center, rx, ry, rz, tint, sides);
+            var top = frame.MultiplyPoint3x4(center + Vector3.up * ry);
+            stones.Add((top.normalized, .85f * scale * Mathf.Max(rx, rz), top.magnitude - 3f));
+        }
         var slate = new Color(.32f,.42f,.49f);
-        Solid(new Vector3(0,.095f,0),.29f,.29f,.23f,slate,7);
-        Solid(new Vector3(.25f,.06f,.13f),.18f,.18f,.17f,slate*1.4f,6);
-        Solid(new Vector3(-.21f,.07f,.15f),.13f,.15f,.16f,slate*.76f,6);
+        Stone(new Vector3(0,.095f,0),.29f,.29f,.23f,slate,7);
+        Stone(new Vector3(.25f,.06f,.13f),.18f,.18f,.17f,slate*1.4f,6);
+        Stone(new Vector3(-.21f,.07f,.15f),.13f,.15f,.16f,slate*.76f,6);
     }
 
     void Pine()

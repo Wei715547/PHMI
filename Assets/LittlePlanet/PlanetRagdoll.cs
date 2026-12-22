@@ -30,7 +30,7 @@ internal sealed class PlanetRagdoll
 
     public Vector3 Center => Vector3.Lerp(torso.transform.position, head.transform.TransformPoint(head.centerOfMass), .48f);
 
-    public PlanetRagdoll(Transform actor, PlanetMeadow planet, Vector3 hitDirection = default)
+    public PlanetRagdoll(Transform actor, PlanetMeadow planet, Vector3 hitDirection = default, float radialSpeed = 0)
     {
         this.actor = actor;
         rig = new GameObject("Mallow physics");
@@ -61,7 +61,7 @@ internal sealed class PlanetRagdoll
 
         // Tip over even when the player is standing perfectly still.
         var spin = -actor.right * 2.9f + actor.forward * 4.8f;
-        Vector3 kick = Vector3.zero;
+        Vector3 kick = actor.up * radialSpeed;
         if (hitDirection.sqrMagnitude > .001f)
         {
             var away = Vector3.ProjectOnPlane(hitDirection, actor.up).normalized;

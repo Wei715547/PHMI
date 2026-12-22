@@ -13,6 +13,11 @@ public sealed class PlanetWalker : MonoBehaviour
     public Material coat;
     public AnimationClip idle, walk, hello;
     [Min(.1f)] public float speed = .67f;
+    [Header("Jump")]
+    [Min(0f)] public float jumpHeight = .24f;
+    [Range(.1f, 1.5f)] public float jumpDuration = .4f;
+    [Range(0f, 1f)] public float jumpCameraFollow = .25f;
+    [Header("Camera")]
     [Range(.1f, 6f)] public float mouseSensitivity = 2.2f;
     [Range(1f, 3f)] public float cameraDistance = 1.95f;
     [Header("Ragdoll")]
@@ -26,6 +31,7 @@ public sealed class PlanetWalker : MonoBehaviour
     PlanetRagdoll doll;
     Vector2 rollInput;
     Vector3 cameraFocus;
+    MallowJump hop;
 
     const float Radius = 3f;
     PlanetMeadow planet;
@@ -67,6 +73,7 @@ public sealed class PlanetWalker : MonoBehaviour
         actor.name = "Mallow";
         actor.localScale = Vector3.one*.19f;
         actor.rotation = frame * Quaternion.Euler(0,180,0);
+        hop = new MallowJump(actor);
         skin = actor.GetComponentInChildren<SkinnedMeshRenderer>();
         // Draw behind scenery first, then let the visible coat cover any self-overlap.
         occluded = new Material(coat) { name = "Mallow occlusion", renderQueue = coat.renderQueue - 1 };
@@ -96,7 +103,7 @@ public sealed class PlanetWalker : MonoBehaviour
         if (hello) greeting.Pause();
         if (baton && trainingTarget)
             practice = new BatonPractice(this, actor, planet);
-        Step(Vector2.zero,false,0);
+        Step(Vector2.zero,false,false,0);
     }
 
     void OnDisable()
@@ -146,6 +153,7 @@ public sealed class PlanetWalker : MonoBehaviour
     void Update()
     {
         bool toggle = Input.GetKeyDown(KeyCode.C);
+        bool jump = Input.GetKeyDown(KeyCode.Space);
         bool attack = close && mouseCaptured && Cursor.lockState == CursorLockMode.Locked
                       && !toggle && Input.GetMouseButtonDown(0);
         if (toggle) CaptureMouse(!close);
@@ -164,19 +172,19 @@ public sealed class PlanetWalker : MonoBehaviour
         if (attack && doll == null && !greetingActive) practice?.Attack();
         var input = new Vector2((Input.GetKey(KeyCode.D)?1:0)-(Input.GetKey(KeyCode.A)?1:0),
                                 (Input.GetKey(KeyCode.W)?1:0)-(Input.GetKey(KeyCode.S)?1:0));
-        Step(Vector2.ClampMagnitude(input,1),toggle,Time.deltaTime);
+        Step(Vector2.ClampMagnitude(input,1),toggle,jump,Time.deltaTime);
     }
 
     void StartGreeting()
     {
-        if (doll != null || !hello || greetingActive || practice?.Swinging == true) return;
+        if (doll != null || hop.Airborne || !hello || greetingActive || practice?.Swinging == true) return;
         greetingFacing = close ? frame * Quaternion.Euler(0, 180, 0) : actor.rotation;
         greeting.SetTime(0);
         greeting.Play();
         greetingActive = true;
     }
 
-    void Step(Vector2 move, bool toggle, float dt)
+    void Step(Vector2 move, bool toggle, bool jump, float dt)
     {
         if (toggle)
         {
@@ -210,6 +218,7 @@ public sealed class PlanetWalker : MonoBehaviour
                 actor.rotation = Quaternion.RotateTowards(actor.rotation, greetingFacing, 540f * dt);
             }
         }
+        if (jump && close && !greetingActive) hop.Launch(jumpHeight, jumpDuration);
         if (!close && practice?.Fallen != true)
         {
             // Carry both the character and its tangent basis with the overview spin.
@@ -220,20 +229,21 @@ public sealed class PlanetWalker : MonoBehaviour
             if (greetingActive) greetingFacing = spin*greetingFacing;
         }
         var up = frame*Vector3.up;
-        actor.position = transform.position + up*(Radius+.014f);
-        if (close && move.sqrMagnitude > .001f)
+        bool walking = close && move.sqrMagnitude > .001f;
+        var direction = frame*new Vector3(move.x,0,move.y);
+        int steps = walking ? Mathf.Max(1,Mathf.CeilToInt(speed*dt/.04f)) : 1;
+        float stepTime = dt / steps;
+        for (int i=0;i<steps;i++)
         {
-            // Roll the sphere by arc length. No latitude seams or pole singularities.
-            var direction = frame*new Vector3(move.x,0,move.y);
-            int steps = Mathf.Max(1,Mathf.CeilToInt(speed*dt/.04f));
-            for (int i=0;i<steps;i++)
+            float previousHeight = hop.Height;
+            hop.Advance(stepTime);
+            if (walking)
             {
-                var delta = direction*speed*dt/steps;
+                var delta = direction*speed*stepTime;
                 var local = Quaternion.Inverse(transform.rotation);
-                delta = transform.rotation*planet.Slide(local*up,local*delta);
+                delta = transform.rotation*planet.Slide(local*up,local*delta,Mathf.Max(previousHeight, hop.Height));
                 if (practice != null) delta = practice.Slide(up, delta);
-                if (delta.sqrMagnitude < 1e-10f) break;
-                moving = true;
+                moving |= delta.sqrMagnitude >= 1e-10f;
                 var roll = Quaternion.AngleAxis(delta.magnitude/Radius*Mathf.Rad2Deg,Vector3.Cross(delta,up));
                 // Keep the ground still under live rigidbodies. Walking the opposite
                 // arc gives the same relative motion between the camera and globe.
@@ -244,15 +254,17 @@ public sealed class PlanetWalker : MonoBehaviour
                     up = frame * Vector3.up;
                     direction = step * direction;
                     actor.rotation = step * actor.rotation;
-                    actor.position = transform.position + up*(Radius+.014f);
                 }
                 else transform.rotation = roll * transform.rotation;
             }
-            actor.rotation = Quaternion.RotateTowards(actor.rotation,Quaternion.LookRotation(direction,up),900*dt);
+            hop.ResolveGround(planet.RockHeight(transform.InverseTransformDirection(up)), stepTime);
         }
+        if (walking) actor.rotation = Quaternion.RotateTowards(actor.rotation,Quaternion.LookRotation(direction,up),900*dt);
+        var feet = transform.position + up*(Radius+.014f);
+        actor.position = feet + up*hop.Height;
         if (close && !greetingActive) practice?.TryPickup();
-        PositionCamera(actor.position + up*.30f);
-        blend = Mathf.MoveTowards(blend,moving ? 1 : 0,dt*7);
+        PositionCamera(feet + up*(.30f + hop.CameraHeight(jumpCameraFollow)));
+        blend = Mathf.MoveTowards(blend, moving && !hop.Airborne ? 1 : 0, dt*(hop.Airborne ? 16 : 7));
         mixer.SetInputWeight(0, (1 - blend) * (1 - greetingWeight));
         mixer.SetInputWeight(1, blend * (1 - greetingWeight));
         if (hello) mixer.SetInputWeight(2, greetingWeight);
@@ -261,6 +273,7 @@ public sealed class PlanetWalker : MonoBehaviour
 
     void LateUpdate()
     {
+        if (doll == null) hop.Pose();
         // Pose the hand and weapon after the animator has written this frame's bones.
         practice?.PoseWeapon(Time.deltaTime, doll != null || greetingActive);
     }
@@ -287,6 +300,9 @@ public sealed class PlanetWalker : MonoBehaviour
         if (doll == null)
         {
             practice?.CancelAttack();
+            cameraFocus = actor.position + actor.up*(.30f + hop.CameraHeight(jumpCameraFollow) - hop.Height);
+            float radialSpeed = hop.Velocity;
+            hop.Reset();
             // Start from an unscaled pose, even if interrupted midway through Hello.
             greetingActive = false;
             if (hello) greeting.Pause();
@@ -298,8 +314,7 @@ public sealed class PlanetWalker : MonoBehaviour
             graph.Stop();
             graph.Evaluate(0);
             rollInput = Vector2.zero;
-            cameraFocus = actor.position + actor.up*.30f;
-            doll = new PlanetRagdoll(actor, planet);
+            doll = new PlanetRagdoll(actor, planet, radialSpeed: radialSpeed);
         }
         else if (!doll.Rising)
         {

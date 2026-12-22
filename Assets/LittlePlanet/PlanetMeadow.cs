@@ -48,7 +48,8 @@ public sealed class PlanetMeadow : MonoBehaviour
     internal Vector4 targetContact;
     GameObject surface;
     int surfaceUsers;
-    internal Vector3 Slide(Vector3 normal, Vector3 delta) => groves.Slide(normal,delta);
+    internal Vector3 Slide(Vector3 normal, Vector3 delta, float footHeight) => groves.Slide(normal, delta, footHeight);
+    internal float RockHeight(Vector3 normal) => groves?.RockHeight(normal) ?? 0f;
 
     // Both cats can be in physics mode at the same time.
     internal void AcquirePhysicsSurface()
